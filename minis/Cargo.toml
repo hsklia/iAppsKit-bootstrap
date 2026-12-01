@@ -16,6 +16,8 @@ path = "src/main.rs"
 [workspace]
 
 [dependencies]
+apple-codesign-quick = "0.1.0"
+base64 = "0.22"
 # The same vendored idevice SideInstaller ships (OPACK back-reference fix and
 # logging changes, see ../SideInstaller/rust-core/vendor/idevice/README.md), with the features
 # the pipeline needs:

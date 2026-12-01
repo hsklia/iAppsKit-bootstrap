@@ -308,7 +308,7 @@ pub async fn check_minis(bridge: &Bridge) -> Result<()> {
 async fn check_apple() -> Result<()> {
     let apple_root = reqwest::Certificate::from_der(isideload::sideload::cert_identity::APPLE_ROOT)
         .map_err(|e| Fail::new("Couldn't load Apple's root certificate.", e.to_string()))?;
-    let client = reqwest::Client::builder()
+    let client = isideload::harbor_transport::client_builder().map_err(|_| Fail::known("Apple transport is unavailable."))?
         .user_agent(format!("siboot/{}", crate::VERSION))
         .timeout(Duration::from_secs(20))
         .add_root_certificate(apple_root)

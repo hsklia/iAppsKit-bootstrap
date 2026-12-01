@@ -34,6 +34,7 @@ mod fail;
 mod fake_iphone;
 mod install;
 mod keepalive;
+mod kit;
 mod mobile;
 mod pairing;
 mod preflight;
@@ -109,6 +110,10 @@ pub struct Args {
     pub pairing_file: Option<PathBuf>,
     pub apple_id: Option<String>,
     pub ipa: Option<String>,
+    pub iapps_kit: bool,
+    pub kit_request: Option<String>,
+    pub kit_sha: Option<String>,
+    pub kit_receipt: Option<PathBuf>,
     pub anisette: Option<String>,
 }
 
@@ -143,6 +148,10 @@ fn parse_args(argv: impl IntoIterator<Item = String>) -> std::result::Result<Par
         pairing_file: None,
         apple_id: None,
         ipa: None,
+        iapps_kit: false,
+        kit_request: None,
+        kit_sha: None,
+        kit_receipt: None,
         anisette: None,
     };
     let mut argv = argv.into_iter();
@@ -172,6 +181,10 @@ fn parse_args(argv: impl IntoIterator<Item = String>) -> std::result::Result<Par
             "--pairing-file" => args.pairing_file = Some(PathBuf::from(value("--pairing-file")?)),
             "--apple-id" => args.apple_id = Some(value("--apple-id")?),
             "--ipa" => args.ipa = Some(value("--ipa")?),
+            "--iapps-kit" => args.iapps_kit = true,
+            "--kit-request" => args.kit_request = Some(value("--kit-request")?),
+            "--kit-sha256" => args.kit_sha = Some(value("--kit-sha256")?),
+            "--kit-receipt" => args.kit_receipt = Some(PathBuf::from(value("--kit-receipt")?)),
             "--anisette" => args.anisette = Some(value("--anisette")?),
             "--turn-on" => args.turn_on = true,
             "check" | "connect" | "developer-mode" if !command_seen => {
@@ -187,6 +200,14 @@ fn parse_args(argv: impl IntoIterator<Item = String>) -> std::result::Result<Par
     }
     if args.turn_on && args.command != Command::DeveloperMode {
         return Err("--turn-on goes with `siboot developer-mode`".into());
+    }
+    if args.iapps_kit {
+        if args.command != Command::All || args.ipa.is_none() || args.kit_receipt.is_none()
+            || !kit::valid_request(args.kit_request.as_deref().unwrap_or_default(), args.kit_sha.as_deref().unwrap_or_default()) {
+            return Err("--iapps-kit requires --ipa, --kit-request, --kit-sha256 and --kit-receipt".into());
+        }
+    } else if args.kit_request.is_some() || args.kit_sha.is_some() || args.kit_receipt.is_some() {
+        return Err("kit options require --iapps-kit".into());
     }
     Ok(Parsed::Run(args))
 }
@@ -339,11 +360,13 @@ fn main() -> ExitCode {
         None
     };
     ui::init(args.verbose, args.plain || page.is_some());
-    init_logging(args.verbose);
+    if !args.iapps_kit { init_logging(args.verbose); }
     ui::header(
         VERSION,
         if args.command == Command::DeveloperMode {
             "Shows Developer Mode, or turns it on."
+        } else if args.iapps_kit {
+            "Installs iApps Kit on this device."
         } else {
             "Installs SideInstaller on this iPhone."
         },
@@ -388,9 +411,9 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(f) => {
-            ui::failure(&f.advice, &f.raw);
+            ui::failure(&f.advice, if args.iapps_kit { "" } else { &f.raw });
             runtime.block_on(mobile::wrap_up());
-            report::after_failure(&args, &f);
+            if !args.iapps_kit { report::after_failure(&args, &f); }
             ExitCode::FAILURE
         }
     };
@@ -595,15 +618,21 @@ async fn pipeline(args: &Args) -> Result<()> {
         None
     };
 
+    let prepared_kit = if args.iapps_kit {
+        let input = ipa.as_ref().ok_or_else(|| Fail::known("Missing iApps Kit package."))?;
+        Some(kit::prepare(&input.path, args, &device.udid)?)
+    } else { None };
     ui::step(4, "Signing in to your Apple Account");
     mobile::require_internet(mobile::Need::SignIn).await?;
     let mut session = account::sign_in(args).await?;
     ui::done(&session.team);
 
-    ui::step(5, "Signing SideInstaller for this iPhone");
+    ui::step(5, if args.iapps_kit { "Signing iApps Kit for this device" } else { "Signing SideInstaller for this iPhone" });
     mobile::require_internet(mobile::Need::Signing).await?;
     let ipa = ipa.ok_or_else(|| Fail::new("siboot has no IPA to sign.", "step 1 got none"))?;
-    let signed = sign::sign(&mut session, &ipa.path, &device).await?;
+    let input = prepared_kit.as_deref().unwrap_or(&ipa.path);
+    let signed = sign::sign(&mut session, input, &device).await?;
+    let kit_receipt = if args.iapps_kit { Some(kit::inspect(&signed, args, &mut session).await?) } else { None };
     ui::done(&match &signed.version {
         Some(version) => format!("{} {version} signed", signed.name),
         None => format!("{} signed", signed.name),
@@ -618,6 +647,16 @@ async fn pipeline(args: &Args) -> Result<()> {
     ui::ok(&format!("{} installed ({})", signed.name, signed.bundle_id));
     ui::done(&format!("installed · {uploaded}"));
 
+    if let Some(receipt) = kit_receipt {
+        ui::step(7, "Handing iApps Kit the device and account setup");
+        let account = account::export_kit_account(args, &mut session, &signed.bundle_id).await?;
+        seed::hand_over_kit(&mut connection, &signed.bundle_id, &pairing_path, &account).await?;
+        kit::complete(args, receipt)?;
+        ui::done("iApps Kit received its device and account setup");
+        ui::link("Open iApps Kit", "iappskit://");
+        ui::finish("iApps Kit is installed", &["Trust the developer in Settings, then open iApps Kit."]);
+        return Ok(());
+    }
     ui::step(7, "Handing SideInstaller the pairing");
     seed::hand_over(&mut connection, &signed.bundle_id, &pairing_path).await?;
     ui::done("SideInstaller has the pairing");

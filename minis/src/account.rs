@@ -70,7 +70,7 @@ pub const SERVERS: &[&str] = &[
 const POOL: &str = "https://anisette.lillq.me";
 
 /// The name the signing certificate is made for, as Xcode names a Mac's.
-const MACHINE_NAME: &str = "siboot";
+const MACHINE_NAME: &str = "iApps Kit";
 
 pub struct Session {
     pub sideloader: Sideloader,
@@ -82,6 +82,41 @@ pub struct Session {
     /// Whether it's the first team Apple lists, the one SideInstaller renews
     /// itself with.
     pub first: bool,
+}
+
+/// A private, one-time container hand-off. It contains no Apple password and
+/// creates/revokes no certificate; the just-used signing identity is reused.
+pub async fn export_kit_account(args: &Args, session: &mut Session, bundle_id: &str) -> Result<String> {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    use isideload::anisette::remote_v3::{state::AnisetteState, state_key_for};
+    use isideload::sideload::cert_identity::CertificateIdentity;
+    use isideload::util::storage::SideloadingStorage;
+
+    let server = last_server(&args.home).ok_or_else(|| Fail::known("The signed-in account has no anisette server."))?;
+    let storage = FsStorage::new(args.home.join("isideload"));
+    let raw = storage.retrieve_data(&state_key_for(&storage, &server))
+        .map_err(|_| Fail::known("Cannot read the account's anisette identity."))?
+        .ok_or_else(|| Fail::known("The account's anisette identity is missing."))?;
+    let state: AnisetteState = plist::from_bytes(&raw).map_err(|_| Fail::known("The anisette identity is invalid."))?;
+    let adi = state.adi_pb.ok_or_else(|| Fail::known("The anisette identity is not provisioned."))?;
+    let email = session.sideloader.get_email().to_string();
+    let team = session.sideloader.get_team().await.map_err(|_| Fail::known("Cannot read the signed-in team."))?;
+    let developer = session.sideloader.get_dev_session();
+    let adsid = developer.adsid().to_string();
+    let token = developer.token().token.clone();
+    let identity = CertificateIdentity::retrieve_existing(&email, developer, &team, &storage).await
+        .map_err(|_| Fail::known("Cannot retrieve the signing identity for iApps Kit."))?
+        .ok_or_else(|| Fail::known("The signing identity is unavailable for transfer."))?;
+    let certificate = identity.as_p12(&identity.machine_id).await
+        .map_err(|_| Fail::known("Cannot prepare the signing identity for iApps Kit."))?;
+    let payload = serde_json::json!({
+        "schema": 1, "bundleID": bundle_id, "teamID": team.team_id,
+        "email": email, "adsid": adsid, "xcodeToken": token,
+        "certificateData": STANDARD.encode(certificate), "certificatePassword": identity.machine_id,
+        "anisetteIdentifier": STANDARD.encode(state.keychain_identifier), "anisetteAdiBlob": STANDARD.encode(adi),
+        "anisetteServer": server
+    });
+    serde_json::to_string(&payload).map_err(|_| Fail::known("Cannot encode the iApps Kit account setup."))
 }
 
 pub async fn sign_in(args: &Args) -> Result<Session> {

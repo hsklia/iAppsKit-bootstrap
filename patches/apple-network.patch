@@ -1,0 +1,59 @@
+diff --git a/rust-core/vendor/isideload/src/anisette/remote_v3/mod.rs b/rust-core/vendor/isideload/src/anisette/remote_v3/mod.rs
+index 22d7f75..74cbee4 100644
+--- a/rust-core/vendor/isideload/src/anisette/remote_v3/mod.rs
++++ b/rust-core/vendor/isideload/src/anisette/remote_v3/mod.rs
+@@ -294,7 +294,7 @@ impl RemoteV3AnisetteProvider {
+             url: url.to_string(),
+             storage,
+             serial_number,
+-            client: reqwest::ClientBuilder::new()
++            client: crate::harbor_transport::client_builder()?
+                 .build()
+                 .context("Failed to build HTTP client")?,
+             client_info: Mutex::new(None),
+@@ -662,9 +662,9 @@ impl RemoteV3AnisetteProvider {
+             .replace("http://", "ws://");
+ 
+         debug!("Starting provisioning at {}", websocket_url);
+-        let (mut ws_stream, _) = timeout(
++        let mut ws_stream = timeout(
+             Duration::from_secs(30),
+-            tokio_tungstenite::connect_async(&websocket_url),
++            crate::harbor_transport::websocket(&websocket_url),
+         )
+         .await
+         .map_err(|_| {
+diff --git a/rust-core/vendor/isideload/src/auth/grandslam.rs b/rust-core/vendor/isideload/src/auth/grandslam.rs
+index 8e3dc84..3a5c28c 100644
+--- a/rust-core/vendor/isideload/src/auth/grandslam.rs
++++ b/rust-core/vendor/isideload/src/auth/grandslam.rs
+@@ -2,7 +2,7 @@ use plist::Dictionary;
+ use plist_macro::plist_to_xml_string;
+ use plist_macro::pretty_print_dictionary;
+ use reqwest::{
+-    Certificate, ClientBuilder, StatusCode,
++    Certificate, StatusCode,
+     header::{HeaderMap, HeaderValue},
+ };
+ use rootcause::prelude::*;
+@@ -305,7 +305,7 @@ impl GrandSlam {
+     /// Returns an error if the reqwest client cannot be built
+     pub fn build_reqwest_client(debug: bool) -> Result<reqwest::Client, Report> {
+         let cert = Certificate::from_der(APPLE_ROOT)?;
+-        let client = ClientBuilder::new()
++        let client = crate::harbor_transport::client_builder()?
+             .add_root_certificate(cert)
+             .http1_title_case_headers()
+             .danger_accept_invalid_certs(debug)
+diff --git a/rust-core/vendor/isideload/src/lib.rs b/rust-core/vendor/isideload/src/lib.rs
+index 0139bf6..45b66ca 100644
+--- a/rust-core/vendor/isideload/src/lib.rs
++++ b/rust-core/vendor/isideload/src/lib.rs
+@@ -6,6 +6,7 @@ use rootcause::{
+ };
+ 
+ pub mod anisette;
++pub mod harbor_transport;
+ pub mod auth;
+ pub mod dev;
+ pub mod sideload;

@@ -28,6 +28,49 @@ const IMPORTED_NAME_KEY: &str = "importedPairingFileName";
 /// for one Side by Side hands over.
 const HANDED_OVER_NAME: &str = "siboot.plist";
 
+pub async fn hand_over_kit(connection: &mut Connection, bundle_id: &str,
+                           pairing_path: &Path, account: &str) -> Result<()> {
+    let suffix = bundle_id.strip_prefix("ir.iapps.kit.").unwrap_or_default();
+    if suffix.len() != 10 || !suffix.bytes().all(|v| v.is_ascii_alphanumeric()) || account.len() > 524_288 {
+        return Err(Fail::known("The bootstrap destination is not a supported iApps Kit installation."));
+    }
+    let bytes = std::fs::read(pairing_path).map_err(|_| Fail::known("Cannot read the pairing file."))?;
+    if bytes.len() > 131_072 { return Err(Fail::known("The pairing file is too large.")); }
+    let record: plist::Dictionary = plist::from_bytes(&bytes).map_err(|_| Fail::known("The pairing file is invalid."))?;
+    if !["private_key", "public_key", "identifier"].iter().all(|key| record.contains_key(*key)) {
+        return Err(Fail::known("iApps Kit needs a complete Remote Pairing record."));
+    }
+    let house_arrest = HouseArrestClient::connect_rsd(&mut connection.adapter, &mut connection.handshake)
+        .await.map_err(|_| Fail::known("Cannot open the iApps Kit container."))?;
+    let mut afc = house_arrest.vend_container(bundle_id).await
+        .map_err(|_| Fail::known("iApps Kit was installed, but its setup container is unavailable. Retry recovery."))?;
+    for dir in ["/Documents", "/Library", "/Library/Application Support", "/Library/Preferences"] {
+        let _ = afc.mk_dir(dir).await;
+    }
+    // All payloads are read back before their atomic promotion. No account
+    // material goes through a URL, a web server or the public receipt.
+    for (path, data) in [(crate::kit::PAIRING_PATH, bytes.as_slice()), (crate::kit::HANDOFF_PATH, account.as_bytes())] {
+        let candidate = format!("{path}.candidate");
+        write_verified(&mut afc, &candidate, data).await?;
+        afc.rename(&candidate, path).await.map_err(|_| Fail::known("Cannot commit the iApps Kit setup."))?;
+    }
+    let path = format!("/Library/Preferences/{bundle_id}.plist");
+    let mut prefs = match read_if_present(&mut afc, &path).await? {
+        Some(data) if !data.is_empty() => plist::from_bytes::<plist::Dictionary>(&data)
+            .map_err(|_| Fail::known("The existing iApps Kit settings are invalid."))?,
+        _ => plist::Dictionary::new(),
+    };
+    prefs.insert("isPairingReset".into(), false.into());
+    prefs.insert("activePairingProtocol".into(), "rppairing".into());
+    prefs.insert("preferredPairingProtocol".into(), "rppairing".into());
+    let mut encoded = Vec::new();
+    plist::to_writer_binary(&mut encoded, &prefs).map_err(|_| Fail::known("Cannot encode iApps Kit settings."))?;
+    let candidate = format!("{path}.candidate");
+    write_verified(&mut afc, &candidate, &encoded).await?;
+    afc.rename(&candidate, &path).await.map_err(|_| Fail::known("Cannot commit iApps Kit settings."))?;
+    Ok(())
+}
+
 pub async fn hand_over(
     connection: &mut Connection,
     bundle_id: &str,
