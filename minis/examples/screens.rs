@@ -32,6 +32,10 @@
 
 #![allow(dead_code)]
 
+#[path = "../src/fail.rs"]
+mod fail;
+#[path = "../src/failure_diagnostics.rs"]
+mod failure_diagnostics;
 #[path = "../src/saved.rs"]
 mod saved;
 #[path = "../src/team.rs"]

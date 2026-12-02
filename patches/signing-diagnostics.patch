@@ -1,0 +1,91 @@
+diff --git a/rust-core/vendor/isideload/src/sideload/sideloader.rs b/rust-core/vendor/isideload/src/sideload/sideloader.rs
+index f2d501a..086f018 100644
+--- a/rust-core/vendor/isideload/src/sideload/sideloader.rs
++++ b/rust-core/vendor/isideload/src/sideload/sideloader.rs
+@@ -132,7 +132,7 @@ impl Sideloader {
+     ) -> Result<(PathBuf, Option<SpecialApp>), Report> {
+         let team = match team {
+             Some(t) => t,
+-            None => self.get_team().await?,
++            None => self.get_team().await.context("kit.sign.team")?,
+         };
+ 
+         // Requests that don't depend on each other go out together, each on its
+@@ -178,7 +178,8 @@ impl Sideloader {
+         let bundle = async {
+             let mut app = tokio::task::spawn_blocking(move || Application::new(app_path))
+                 .await
+-                .map_err(|e| report!("Failed to open application archive: {e}"))??;
++                .map_err(|e| report!("Failed to open application archive: {e}"))?
++                .context("kit.sign.archive")?;
+             let special = app.get_special_app();
+             let wanted_memory_limit = memory_limit;
+             let memory_limit = wanted_memory_limit.for_app(special.as_ref());
+@@ -188,10 +189,10 @@ impl Sideloader {
+                 info!("Leaving Increased Memory Limit off: {special} renews its own App ID");
+             }
+ 
+-            let main_bundle_id = app.main_bundle_id()?;
+-            let main_app_name = app.main_app_name()?;
++            let main_bundle_id = app.main_bundle_id().context("kit.sign.bundle")?;
++            let main_app_name = app.main_app_name().context("kit.sign.bundle")?;
+             let main_app_id_str = format!("{}.{}", main_bundle_id, team.team_id);
+-            app.update_bundle_id(&main_bundle_id, &main_app_id_str)?;
++            app.update_bundle_id(&main_bundle_id, &main_app_id_str).context("kit.sign.bundle")?;
+ 
+             let group_identifier = format!(
+                 "group.{}",
+@@ -203,7 +204,7 @@ impl Sideloader {
+             );
+ 
+             let (mut app_ids, app_group) = try_join(
+-                app.register_app_ids(&mut app_id_session, &team),
++                async { app.register_app_ids(&mut app_id_session, &team).await.context("kit.sign.app_ids") },
+                 async {
+                     if !app_group {
+                         return Ok(None);
+@@ -211,6 +212,7 @@ impl Sideloader {
+                     group_session
+                         .ensure_app_group(&team, &main_app_name, &group_identifier, None)
+                         .await
++                        .context("kit.sign.app_group")
+                         .map(Some)
+                 },
+             )
+@@ -233,10 +235,10 @@ impl Sideloader {
+                 let (team, app_group) = (&team, &app_group);
+                 async move {
+                     if let Some(app_group) = app_group {
+-                        app_id.ensure_group_feature(&mut session, team).await?;
++                        app_id.ensure_group_feature(&mut session, team).await.context("kit.sign.group_entitlement")?;
+                         session
+                             .assign_app_group(team, app_group, app_id, None)
+-                            .await?;
++                            .await.context("kit.sign.group_entitlement")?;
+                     }
+                     if memory_limit != MemoryLimit::Off {
+                         match session.add_increased_memory_limit(team, app_id).await {
+@@ -281,19 +283,19 @@ impl Sideloader {
+             async {
+                 let profile = dev_session
+                     .download_team_provisioning_profile(&team, &main_app_id, None)
+-                    .await?;
++                    .await.context("kit.sign.profile")?;
+                 info!("Acquired provisioning profile");
+                 Ok::<_, Report>(profile)
+             },
+         )
+         .await?;
+ 
+-        app.bundle.write_info()?;
++        app.bundle.write_info().context("kit.sign.bundle")?;
+         for ext in app.bundle.app_extensions_mut() {
+-            ext.write_info()?;
++            ext.write_info().context("kit.sign.bundle")?;
+         }
+         for ext in app.bundle.frameworks_mut() {
+-            ext.write_info()?;
++            ext.write_info().context("kit.sign.bundle")?;
+         }
+ 
+         // `sign` writes embedded.mobileprovision into the app and each .appex

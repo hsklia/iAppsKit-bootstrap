@@ -30,6 +30,7 @@ mod bridge;
 mod devmode;
 mod download;
 mod fail;
+mod failure_diagnostics;
 #[cfg(test)]
 mod fake_iphone;
 mod install;
@@ -411,7 +412,8 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(f) => {
-            ui::failure(&f.advice, if args.iapps_kit { "" } else { &f.raw });
+            if args.iapps_kit { ui::kit_failure(&f); }
+            else { ui::failure(&f.advice, &f.raw); }
             runtime.block_on(mobile::wrap_up());
             if !args.iapps_kit { report::after_failure(&args, &f); }
             ExitCode::FAILURE
@@ -632,7 +634,9 @@ async fn pipeline(args: &Args) -> Result<()> {
     let ipa = ipa.ok_or_else(|| Fail::new("siboot has no IPA to sign.", "step 1 got none"))?;
     let input = prepared_kit.as_deref().unwrap_or(&ipa.path);
     let signed = sign::sign(&mut session, input, &device).await?;
-    let kit_receipt = if args.iapps_kit { Some(kit::inspect(&signed, args, &mut session).await?) } else { None };
+    let kit_receipt = if args.iapps_kit { Some(kit::inspect(&signed, args, &mut session).await.map_err(|mut failure| {
+        failure.raw = format!("kit.sign.inspect: {}", failure.raw); failure
+    })?) } else { None };
     ui::done(&match &signed.version {
         Some(version) => format!("{} {version} signed", signed.name),
         None => format!("{} signed", signed.name),

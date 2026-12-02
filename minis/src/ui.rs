@@ -581,13 +581,24 @@ pub fn finish(title: &str, paragraphs: &[&str]) {
 /// in the log). The live screen stays open for one more question: `close`
 /// ends it.
 pub fn failure(advice: &str, raw: &str) {
+    failure_with_diagnostic(advice, raw, None);
+}
+
+/// Native bootstrap keeps the useful operation/codes, never the raw cause or
+/// the general-purpose transcript that can include account/device identities.
+pub fn kit_failure(failure: &crate::fail::Fail) {
+    let diagnostic = crate::failure_diagnostics::capture(&failure.raw, &failure.advice);
+    failure_with_diagnostic(&failure.advice, "", Some(&diagnostic));
+}
+
+fn failure_with_diagnostic(advice: &str, raw: &str, diagnostic: Option<&crate::failure_diagnostics::Diagnostic>) {
     record(&format!("Stopped: {advice}"));
     if !raw.is_empty() {
         record(&format!("   cause: {raw}"));
     }
     let mut ui = ui();
     let took = clock(ui.run_started.elapsed().as_secs());
-    web::send(json!({"t": "failure", "advice": advice, "cause": raw, "took": took}));
+    web::send(json!({"t": "failure", "advice": advice, "cause": raw, "took": took, "diagnostic": diagnostic}));
     if ui.mode != Mode::Live {
         // Stopping at the question after this says nothing more (`stop_now`).
         ui.stopped = true;
