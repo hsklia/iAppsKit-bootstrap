@@ -30,6 +30,7 @@ certificate, private key, pairing record, or token to this object or a log.
 | 10 | Local code signing |
 | 11 | Signed-result inspection |
 | 12 | Developer team |
+| 13 | Device installation |
 
 Reasons: 0 unknown, 1 network, 2 timeout, 3 TLS, 4 HTTP, 5 Apple,
 6 App ID quota, 7 filesystem, 8 invalid input, 9 cryptography, 10 decode.
@@ -51,6 +52,31 @@ expiry missing, invalid expiry, expired profile, nesting limit, extension I/O,
 non-directory extension candidate, signed Info.plist read, or missing bundle ID.
 It is matched from exact engine-owned advice strings, never arbitrary input.
 An older helper may ignore this optional field without losing the basic phase.
+
+## Device installer failures (.4)
+
+The physical `.3` attempt passed result inspection and reached step 6, but the
+old diagnostic mapper returned phase/reason zero for an installation rejection.
+Its generic advice still named SideInstaller. No exact installer cause can be
+recovered from that discarded response; a process-filtered live OS trace did not
+produce Kit-specific evidence either.
+
+Install refusals now have the fixed `kit.install:` context (phase 13). The pinned
+dependency's completion reader retains the response's `ErrorDetail` in memory
+before converting it into an error. Signed 32-bit and unsigned representations
+of MobileInstallation codes are normalized; the native wire keeps only numeric
+`installer_code` in `0xe8000000`–`0xe800ffff`. The response body, ErrorDescription,
+paths and identities are never diagnostic wire fields or persisted transcript.
+
+Optional `installer_error` is a fixed category: 1 free-app limit, 2 provisioning,
+3 entitlement, 4 bundle inspection, 5 verification, 6 package path missing,
+7 disk space, 8 OS compatibility. Unknown categories/codes are omitted. The
+helper displays installation evidence at step 6 as well as signing evidence at
+step 5. A duplex service fixture exercises the actual patched completion reader
+with both signed and unsigned ErrorDetail and a private dummy description.
+The generic refusal names the signed app, not a separately installed intermediary.
+This update diagnoses installation; it does not claim to fix the unresolved
+physical refusal or change signing material, app permissions or account policy.
 
 ## AppleDouble sidecars
 

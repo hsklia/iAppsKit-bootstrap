@@ -5,7 +5,7 @@ import subprocess
 
 root = Path(__file__).resolve().parents[1]
 dependency = root / 'SideInstaller'
-for name in ('apple-network.patch', 'signing-diagnostics.patch'):
+for name in ('apple-network.patch', 'signing-diagnostics.patch', 'installation-diagnostics.patch'):
     patch = root / 'patches' / name
     check = lambda reverse=False: subprocess.run(['git', 'apply', '--check', *(['--reverse'] if reverse else []), str(patch)], cwd=dependency, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
     if check():

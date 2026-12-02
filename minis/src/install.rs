@@ -159,7 +159,7 @@ pub async fn install(connection: &mut Connection, app_dir: &Path) -> Result<Stri
         .await;
     ui::progress_end();
     if let Err(e) = installed {
-        let raw = chain(&e);
+        let raw = format!("kit.install: {}", chain(&e));
         return Err(Fail::new(install_advice(&raw), raw));
     }
     let _ = afc.remove_all(remote_root).await;
@@ -178,7 +178,7 @@ fn install_advice(raw: &str) -> String {
          profile may not include this iPhone."
             .into()
     } else {
-        "installd refused SideInstaller.".into()
+        "iOS refused to install the signed app.".into()
     }
 }
 
@@ -224,6 +224,40 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<Entry>) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn installer_reply_preserves_detail_even_when_private_description_has_no_code() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        for detail in [plist::Value::Integer(0xe8008017u64.into()),
+                       plist::Value::Integer((-402620393i64).into())] {
+        let (host, mut device) = tokio::io::duplex(16384);
+        let server = tokio::spawn(async move {
+            let mut length = [0u8; 4];
+            device.read_exact(&mut length).await.unwrap();
+            let mut bytes = vec![0; u32::from_be_bytes(length) as usize];
+            device.read_exact(&mut bytes).await.unwrap();
+            let command: plist::Value = plist::from_bytes(&bytes).unwrap();
+            let command = command.as_dictionary().unwrap();
+            assert_eq!(command.get("Command").and_then(|v| v.as_string()), Some("Install"));
+            let mut response = plist::Dictionary::new();
+            response.insert("Error".into(), "BundleInspectionFailed".into());
+            response.insert("ErrorDescription".into(), "private@example.test /private/path token=secret".into());
+            response.insert("ErrorDetail".into(), detail);
+            let mut bytes = Vec::new();
+            plist::Value::Dictionary(response).to_writer_xml(&mut bytes).unwrap();
+            device.write_all(&(bytes.len() as u32).to_be_bytes()).await.unwrap();
+            device.write_all(&bytes).await.unwrap();
+        });
+        let mut proxy = InstallationProxyClient::new(idevice::Idevice::new(Box::new(host), "fixture"));
+        let failure = proxy.install("/PublicStaging/Fixture.app", None).await.unwrap_err();
+        let diagnostic = crate::failure_diagnostics::capture(&format!("kit.install: {}", chain(&failure)), "");
+        assert_eq!(diagnostic.installer_code, Some(0xe8008017));
+        assert_eq!(diagnostic.installer_error, Some(4));
+        let encoded = serde_json::to_string(&diagnostic).unwrap();
+        for secret in ["private", "path", "token", "secret", "@"] { assert!(!encoded.contains(secret)); }
+        server.await.unwrap();
+        }
+    }
 
     #[test]
     fn folders_come_before_their_files_and_sizes_add_up() {

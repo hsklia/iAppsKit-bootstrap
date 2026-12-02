@@ -15,17 +15,22 @@ pub struct Diagnostic {
     pub os_error: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub check_code: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub installer_code: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub installer_error: Option<u8>,
 }
 
 /// This wire table is shared with HarborCore's EngineFailureDiagnostic.
 /// Phase: 0 unknown, 1 anisette, 2 device, 3 certificate, 4 archive,
 /// 5 App IDs, 6 app group, 7 group entitlement, 8 profile, 9 bundle,
-/// 10 local signing, 11 result inspection, 12 team.
+/// 10 local signing, 11 result inspection, 12 team, 13 device installation.
 /// Reason: 0 unknown, 1 network, 2 timeout, 3 TLS, 4 HTTP, 5 Apple,
 /// 6 App ID quota, 7 filesystem, 8 invalid input, 9 cryptography, 10 decode.
 pub fn capture(raw: &str, advice: &str) -> Diagnostic {
     let text = raw.to_ascii_lowercase();
     let phase = [
+        (13, "kit.install:"),
         (7, "kit.sign.group_entitlement"), (6, "kit.sign.app_group"),
         (5, "kit.sign.app_ids"), (8, "kit.sign.profile"),
         (4, "kit.sign.archive"), (9, "kit.sign.bundle"),
@@ -74,7 +79,30 @@ pub fn capture(raw: &str, advice: &str) -> Diagnostic {
         "The signed app has no readable Info.plist.",
         "The signed app has no bundle identifier.",
     ].iter().position(|known| *known == advice).map(|index| index as u8 + 1);
-    Diagnostic { schema: 1, phase, reason, provider_code, http_status, os_error, check_code }
+    // Installer text may contain private paths/identities. Keep only its bounded
+    // MobileInstallation code and a fixed error category, only in install context.
+    let installer_code = (phase == 13).then(|| installation_code(&text)).flatten();
+    let installer_error = if phase == 13 {
+        [
+            (1, &["maximum number of installed apps", "maximum number of apps for free development profiles"][..]),
+            (2, &["0xe8008015", "provisioning"][..]),
+            (3, &["entitlement"][..]),
+            (4, &["bundleinspectionfailed", "could not inspect", "failed to load info.plist"][..]),
+            (5, &["application verification failed", "applicationverificationfailed", "failed to verify code signature"][..]),
+            (6, &["missingpackagepath"][..]),
+            (7, &["no space left", "not enough disk space"][..]),
+            (8, &["minimumosversion", "incompatibleosversion"][..]),
+        ].into_iter().find_map(|(code, markers)| has(markers).then_some(code))
+    } else { None };
+    Diagnostic { schema: 1, phase, reason, provider_code, http_status, os_error, check_code, installer_code, installer_error }
+}
+
+fn installation_code(text: &str) -> Option<u32> {
+    text.match_indices("0xe800").find_map(|(index, _)| {
+        let tail = &text[index + 2..];
+        let token: String = tail.chars().take_while(|c| c.is_ascii_hexdigit()).collect();
+        (token.len() == 8).then(|| u32::from_str_radix(&token, 16).ok()).flatten()
+    })
 }
 
 fn number_after(text: &str, marker: &str) -> Option<i32> {
@@ -126,5 +154,20 @@ mod tests {
         assert_eq!(result.check_code, Some(11));
         assert_eq!(result.phase, 11);
         assert_eq!(capture("kit.sign.inspect", "new unknown text email@private.test").check_code, None);
+    }
+    #[test]
+    fn installation_refusal_retains_only_bounded_codes_and_fixed_category() {
+        let raw = "kit.install: BundleInspectionFailed: Failed to load Info.plist path=/private/person@example.test token=secret 0xe8008017";
+        let diagnostic = capture(raw, "iOS refused to install the signed app.");
+        assert_eq!(diagnostic.phase, 13);
+        assert_eq!(diagnostic.installer_code, Some(0xe8008017));
+        assert_eq!(diagnostic.installer_error, Some(4));
+        let json = serde_json::to_string(&diagnostic).unwrap();
+        for secret in ["private", "person", "token", "secret", "Info.plist"] { assert!(!json.contains(secret)); }
+        assert_eq!(capture("kit.sign.profile: 0xe8008015", "").installer_code, None);
+        assert_eq!(capture("kit.install: 0xe800801700", "").installer_code, None);
+        assert_eq!(capture("kit.install: 0xe800801", "").installer_code, None);
+        assert_eq!(capture("kit.install: 0xdeadbeef", "").installer_code, None);
+        assert_eq!(capture("kit.install: arbitrary private failure", "").installer_error, None);
     }
 }
