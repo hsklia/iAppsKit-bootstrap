@@ -45,6 +45,29 @@ pinned SideInstaller. A release manifest advertises `failureDiagnosticProtocol: 
 The helper must reject older bootstrap packages before account operations, so
 retesting cannot silently repeat the old empty-diagnostic behavior.
 
+Optional `check_code` identifies a fixed inspection guard (1–13): team lookup,
+bundle/team binding, profile missing, profile parse, profile team mismatch,
+expiry missing, invalid expiry, expired profile, nesting limit, extension I/O,
+non-directory extension candidate, signed Info.plist read, or missing bundle ID.
+It is matched from exact engine-owned advice strings, never arbitrary input.
+An older helper may ignore this optional field without losing the basic phase.
+
+## AppleDouble sidecars
+
+The physical `.2` run finished signing and stopped at phase 11. Offline inspection
+of that exact output showed a regular `._AltWidgetExtension.appex` file: a macOS
+AppleDouble sidecar with magic `0x00051607`, version `0x00020000`. The old collector
+mistook its `.appex` suffix for a nested bundle and rejected the regular file.
+The actual main/widget profiles and bundle binding were valid.
+
+`.3` skips a candidate only when lstat identifies a regular file, its name starts
+with `._`, and its first eight bytes match that AppleDouble header. Real bundle
+directories (including hidden ones) still require profiles. Links, ordinary
+files masquerading as extensions and forged metadata candidates remain rejected.
+The input IPA, signing requests, profiles and sealed files are not rewritten by
+inspection. A synthetic sidecar regression failed on the old collector and passed
+with this exception; the full engine suite passed (150 tests, 1 ignored).
+
 Validation uses `cargo test --release --locked --target aarch64-unknown-linux-musl`
 and native decoder/persistence tests, with public fixtures and loopback services.
 These tests do not prove the cause of a past physical signing failure. A new

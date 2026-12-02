@@ -13,6 +13,8 @@ pub struct Diagnostic {
     pub http_status: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub os_error: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub check_code: Option<u8>,
 }
 
 /// This wire table is shared with HarborCore's EngineFailureDiagnostic.
@@ -57,7 +59,22 @@ pub fn capture(raw: &str, advice: &str) -> Diagnostic {
     // Known validation failures have no raw text. Use only fixed matching,
     // never the advice itself, which is not a diagnostic wire field.
     let reason = if reason == 0 && advice.starts_with("A signed provisioning profile") { 8 } else { reason };
-    Diagnostic { schema: 1, phase, reason, provider_code, http_status, os_error }
+    let check_code = [
+        "Cannot verify the signing team.",
+        "The signed application is not iApps Kit for this team.",
+        "A signed provisioning profile is missing.",
+        "A signed provisioning profile is invalid.",
+        "A profile belongs to a different team.",
+        "A provisioning profile has no expiry.",
+        "A profile has expired.",
+        "Apple returned an expired profile.",
+        "The app has too many nested extensions.",
+        "Cannot inspect app extensions.",
+        "An app extension is not a directory.",
+        "The signed app has no readable Info.plist.",
+        "The signed app has no bundle identifier.",
+    ].iter().position(|known| *known == advice).map(|index| index as u8 + 1);
+    Diagnostic { schema: 1, phase, reason, provider_code, http_status, os_error, check_code }
 }
 
 fn number_after(text: &str, marker: &str) -> Option<i32> {
@@ -102,5 +119,12 @@ mod tests {
         let result = capture("some new failure includes PRIVATE KEY and email@private.example", "unknown advice with a password");
         let json = serde_json::to_string(&result).unwrap();
         assert!(!json.contains("private")); assert!(!json.contains("password"));
+    }
+    #[test]
+    fn exact_known_inspection_guards_get_codes_without_retaining_advice() {
+        let result = capture("kit.sign.inspect: ", "An app extension is not a directory.");
+        assert_eq!(result.check_code, Some(11));
+        assert_eq!(result.phase, 11);
+        assert_eq!(capture("kit.sign.inspect", "new unknown text email@private.test").check_code, None);
     }
 }

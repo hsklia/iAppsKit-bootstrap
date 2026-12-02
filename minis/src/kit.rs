@@ -100,7 +100,12 @@ fn collect_profiles(root: &Path, paths: &mut Vec<PathBuf>, depth: usize) -> Resu
         for entry in std::fs::read_dir(dir).map_err(|_| Fail::known("Cannot inspect app extensions."))? {
             let path = entry.map_err(|_| Fail::known("Cannot inspect app extensions."))?.path();
             if matches!(path.extension().and_then(|v| v.to_str()), Some("appex" | "app")) {
-                if !std::fs::symlink_metadata(&path).map_err(|_| Fail::known("Cannot inspect app extensions."))?.is_dir() {
+                let metadata = std::fs::symlink_metadata(&path).map_err(|_| Fail::known("Cannot inspect app extensions."))?;
+                // ditto ZIPs can carry regular AppleDouble sidecars whose names
+                // also end in .appex/.app. They are metadata, not nested bundles.
+                // Never skip a directory or follow a link under this exception.
+                if metadata.is_file() && apple_double_sidecar(&path) { continue; }
+                if !metadata.is_dir() {
                     return Err(Fail::known("An app extension is not a directory."));
                 }
                 paths.push(path.join("embedded.mobileprovision"));
@@ -109,6 +114,13 @@ fn collect_profiles(root: &Path, paths: &mut Vec<PathBuf>, depth: usize) -> Resu
         }
     }
     Ok(())
+}
+
+fn apple_double_sidecar(path: &Path) -> bool {
+    if !path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with("._")) { return false; }
+    let mut header = [0u8; 8];
+    std::fs::File::open(path).and_then(|mut file| file.read_exact(&mut header)).is_ok()
+        && header == [0, 5, 22, 7, 0, 2, 0, 0]
 }
 
 /// Called only after installation_proxy success AND verified hand-off writes.
@@ -124,6 +136,43 @@ pub fn complete(args: &Args, mut receipt: Receipt) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn profile_tree() -> PathBuf {
+        let root = std::env::temp_dir().join(format!("kit-profile-tree-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("PlugIns/Widget.appex")).unwrap();
+        root
+    }
+    #[test] fn apple_double_sidecar_is_not_an_app_extension() {
+        let root = profile_tree();
+        let sidecar = root.join("PlugIns/._Widget.appex");
+        let mut bytes = vec![0u8; 26];
+        bytes[..8].copy_from_slice(&[0, 5, 22, 7, 0, 2, 0, 0]);
+        std::fs::write(sidecar, bytes).unwrap();
+        let mut paths = vec![root.join("embedded.mobileprovision")];
+        let result = collect_profiles(&root, &mut paths, 0);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(result.is_ok(), "AppleDouble metadata must not reject a signed widget");
+        assert_eq!(paths.len(), 2);
+        assert!(paths.contains(&root.join("PlugIns/Widget.appex/embedded.mobileprovision")));
+    }
+    #[test] fn regular_or_forged_extension_candidates_still_fail() {
+        for (name, bytes) in [("._Widget.appex", b"not an AppleDouble".as_slice()),
+                              ("Other.appex", &[0, 5, 22, 7, 0, 2, 0, 0][..])] {
+            let root = profile_tree();
+            std::fs::write(root.join("PlugIns").join(name), bytes).unwrap();
+            assert!(collect_profiles(&root, &mut Vec::new(), 0).is_err());
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+    #[test] fn hidden_real_extensions_are_validated_and_links_are_rejected() {
+        let root = profile_tree();
+        std::fs::create_dir(root.join("PlugIns/._Real.appex")).unwrap();
+        let mut paths = Vec::new();
+        collect_profiles(&root, &mut paths, 0).unwrap();
+        assert!(paths.contains(&root.join("PlugIns/._Real.appex/embedded.mobileprovision")));
+        std::os::unix::fs::symlink(root.join("PlugIns/Widget.appex"), root.join("PlugIns/._Link.appex")).unwrap();
+        assert!(collect_profiles(&root, &mut Vec::new(), 0).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
     #[test] fn rejects_unrelated_apps_before_any_credentials_are_requested() {
         let mut info = plist::Dictionary::new();
         info.insert("CFBundleIdentifier".into(), "com.example.app".into());
