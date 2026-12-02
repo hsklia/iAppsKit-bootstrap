@@ -160,6 +160,16 @@ pub fn complete(args: &Args, mut receipt: Receipt) -> Result<()> {
 mod tests {
     use super::*;
     #[test]
+    fn receipt_serialization_matches_the_shared_native_contract_fixture() {
+        let receipt = Receipt { schema: 1,
+            request_id: "a0c24723-6005-421e-98d2-aa4d21acb6b0".into(), source_sha256: "a".repeat(64),
+            bundle_id: "ir.iapps.kit.ABCDE12345".into(), team_id: "ABCDE12345".into(),
+            installed_at: 1_800_000_000, expires_at: 1_800_086_400,
+            pairing_transferred: true, account_transferred: true };
+        let fixture: serde_json::Value = serde_json::from_slice(include_bytes!("../tests/fixtures/bootstrap-receipt.json")).unwrap();
+        assert_eq!(serde_json::to_value(receipt).unwrap(), fixture);
+    }
+    #[test]
     fn authorized_archive_is_clean_before_it_is_handed_to_the_signer() {
         let folder = std::env::temp_dir().join(format!("kit-preparation-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&folder).unwrap();

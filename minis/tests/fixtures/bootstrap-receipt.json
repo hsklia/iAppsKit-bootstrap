@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "requestId": "a0c24723-6005-421e-98d2-aa4d21acb6b0",
+  "sourceSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "bundleId": "ir.iapps.kit.ABCDE12345",
+  "teamId": "ABCDE12345",
+  "expiresAt": 1800086400,
+  "installedAt": 1800000000,
+  "pairingTransferred": true,
+  "accountTransferred": true
+}

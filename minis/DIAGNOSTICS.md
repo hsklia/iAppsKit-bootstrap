@@ -108,6 +108,18 @@ The local diagnostic replay's resource and launch hook must not be in a normal
 Release. A new physical full setup must verify signing, installation and private
 handover after cleanup; unit tests alone cannot establish that acceptance.
 
+## Receipt contract acceptance
+
+The next physical `.5` setup completed installation and handover and exited 0.
+The helper's post-install receipt reader then rejected `requestId` because it
+expected Swift's `requestID` spelling. The native decoder fix preserves all
+request/source/team/expiry/handover validation; it does not require re-signing or
+reinstalling the successful Kit. The public `tests/fixtures/bootstrap-receipt.json`
+contains anonymized values and the actual serde key spellings. A producer test
+compares the real `Receipt` serializer with this fixture, and the native repository
+keeps byte-identical fixture content for its decoder regression. This addition
+changes tests/documentation only; the `.5` runtime artifact is unchanged.
+
 ## AppleDouble sidecars
 
 The physical `.2` run finished signing and stopped at phase 11. Offline inspection
