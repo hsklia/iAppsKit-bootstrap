@@ -19,6 +19,10 @@ pub struct Diagnostic {
     pub installer_code: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub installer_error: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub installer_device_code: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub installer_socket_kind: Option<u8>,
 }
 
 /// This wire table is shared with HarborCore's EngineFailureDiagnostic.
@@ -82,8 +86,18 @@ pub fn capture(raw: &str, advice: &str) -> Diagnostic {
     // Installer text may contain private paths/identities. Keep only its bounded
     // MobileInstallation code and a fixed error category, only in install context.
     let installer_code = (phase == 13).then(|| installation_code(&text)).flatten();
+    let installer_device_code = (phase == 13).then(|| number_after(&text, "idevice-code=")).flatten()
+        .filter(|v| matches!(*v, 1..=36 | 100..=108 | 110 | 200..=207)).map(|v| v as u16);
+    let installer_socket_kind = (installer_device_code == Some(1)).then(|| number_after(&text, "socket-kind=")).flatten()
+        .filter(|v| (1..=4).contains(v)).map(|v| v as u8);
+    let reason = match (installer_device_code, installer_socket_kind) {
+        (Some(1), Some(2)) => 2,
+        (Some(1), _) => 1,
+        (Some(5..=8), _) => 10,
+        _ => reason,
+    };
     let installer_error = if phase == 13 {
-        [
+        if has(&["apiinternalerror"]) && has(&["._altwidgetextension.appex"]) { Some(4) } else { [
             (1, &["maximum number of installed apps", "maximum number of apps for free development profiles"][..]),
             (2, &["0xe8008015", "provisioning"][..]),
             (3, &["entitlement"][..]),
@@ -92,9 +106,9 @@ pub fn capture(raw: &str, advice: &str) -> Diagnostic {
             (6, &["missingpackagepath"][..]),
             (7, &["no space left", "not enough disk space"][..]),
             (8, &["minimumosversion", "incompatibleosversion"][..]),
-        ].into_iter().find_map(|(code, markers)| has(markers).then_some(code))
+        ].into_iter().find_map(|(code, markers)| has(markers).then_some(code)) }
     } else { None };
-    Diagnostic { schema: 1, phase, reason, provider_code, http_status, os_error, check_code, installer_code, installer_error }
+    Diagnostic { schema: 1, phase, reason, provider_code, http_status, os_error, check_code, installer_code, installer_error, installer_device_code, installer_socket_kind }
 }
 
 fn installation_code(text: &str) -> Option<u32> {
@@ -169,5 +183,14 @@ mod tests {
         assert_eq!(capture("kit.install: 0xe800801", "").installer_code, None);
         assert_eq!(capture("kit.install: 0xdeadbeef", "").installer_code, None);
         assert_eq!(capture("kit.install: arbitrary private failure", "").installer_error, None);
+    }
+    #[test]
+    fn typed_installation_classes_separate_socket_eof_from_service_rejection() {
+        let socket = capture("kit.install: idevice-code=1 socket-kind=1 device socket io failed: early eof private@example.test", "");
+        assert_eq!((socket.installer_device_code, socket.installer_socket_kind, socket.reason), (Some(1), Some(1), 1));
+        let service = capture("kit.install: idevice-code=107 socket-kind=0 APIInternalError: ._AltWidgetExtension.appex private token", "");
+        assert_eq!((service.installer_device_code, service.installer_socket_kind, service.installer_error), (Some(107), None, Some(4)));
+        assert_eq!(capture("kit.install: idevice-code=1234567 socket-kind=1", "").installer_device_code, None);
+        assert_eq!(capture("kit.sign.profile: idevice-code=107", "").installer_device_code, None);
     }
 }

@@ -28,6 +28,13 @@ pub struct Entry {
 
 /// Returns what went up, as "51.0 MB, 412 files".
 pub async fn install(connection: &mut Connection, app_dir: &Path) -> Result<String> {
+    install_inner(connection, app_dir).await.map_err(|mut failure| {
+        if !failure.raw.starts_with("kit.install:") { failure.raw = format!("kit.install: {}", failure.raw); }
+        failure
+    })
+}
+
+async fn install_inner(connection: &mut Connection, app_dir: &Path) -> Result<String> {
     let bundle_name = app_dir
         .file_name()
         .and_then(|n| n.to_str())
@@ -159,11 +166,29 @@ pub async fn install(connection: &mut Connection, app_dir: &Path) -> Result<Stri
         .await;
     ui::progress_end();
     if let Err(e) = installed {
-        let raw = format!("kit.install: {}", chain(&e));
-        return Err(Fail::new(install_advice(&raw), raw));
+        return Err(installation_failure(&e));
     }
     let _ = afc.remove_all(remote_root).await;
     Ok(size)
+}
+
+fn installation_failure(e: &idevice::IdeviceError) -> Fail {
+        let socket_kind = match e {
+            idevice::IdeviceError::Socket(e) => match e.kind() {
+                std::io::ErrorKind::UnexpectedEof => 1,
+                std::io::ErrorKind::TimedOut => 2,
+                std::io::ErrorKind::ConnectionReset => 3,
+                _ => 4,
+            },
+            _ => 0,
+        };
+        let raw = format!("kit.install: idevice-code={} socket-kind={socket_kind} {}", e.code(), chain(&e));
+        let advice = if matches!(e,
+            idevice::IdeviceError::InstallationProxy(idevice::installation_proxy::InstallationProxyError::OperationFailed(_))
+            | idevice::IdeviceError::ApplicationVerificationFailed(_)) {
+            install_advice(&raw)
+        } else { "Communication with the iOS installer failed before installation could be confirmed.".into() };
+        Fail::new(advice, raw)
 }
 
 fn install_advice(raw: &str) -> String {
@@ -224,6 +249,13 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<Entry>) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn socket_failure_is_not_reported_as_an_ios_rejection() {
+        let failure = installation_failure(&idevice::IdeviceError::Socket(std::io::Error::from(std::io::ErrorKind::UnexpectedEof)));
+        assert!(!failure.advice.contains("refused"));
+        let diagnostic = crate::failure_diagnostics::capture(&failure.raw, &failure.advice);
+        assert_eq!((diagnostic.phase, diagnostic.reason, diagnostic.installer_device_code, diagnostic.installer_socket_kind), (13, 1, Some(1), Some(1)));
+    }
 
     #[tokio::test]
     async fn installer_reply_preserves_detail_even_when_private_description_has_no_code() {

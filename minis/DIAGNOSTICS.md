@@ -78,6 +78,36 @@ The generic refusal names the signed app, not a separately installed intermediar
 This update diagnoses installation; it does not claim to fix the unresolved
 physical refusal or change signing material, app permissions or account policy.
 
+## Verified packaging failure and pre-sign cleanup (.5)
+
+The `.4` attempt reached phase 13 with no recognized numeric MobileInstallation
+code. An operator-only installation replay reused the retained signed Kit and
+existing pairing entirely on the iPad: no Apple login, registration, signing,
+profile generation, account export or bundle copy to the Mac. It reported the
+dependency's typed service-error category 107, the allowlisted service class
+`APIInternalError`, and a true fixed predicate for the exact AppleDouble widget
+sidecar in the service's private error. This establishes an installer response,
+not a socket EOF or an inferred signing failure.
+
+`.5` removes verified regular AppleDouble `._` files recursively from the
+authorized extracted input in `kit::prepare`, before Info.plist preparation and
+code signing. The hash-pinned source ZIP is immutable. It never edits a sealed
+output as a way to make it install. Ordinary files, real directories and symlinks
+are retained; symlinks are never traversed. The actual ZIP-to-prepare regression
+failed before cleanup and passed afterward. Its public synthetic fixture contains
+only text plists, dummy executable text and metadata, never a profile or account.
+
+All installer failures receive phase 13. Optional `installer_device_code` is the
+pinned dependency's numeric error category (1–36, 100–108, 110, 200–207), separate
+from Apple's 32-bit code. Optional `installer_socket_kind` applies only to device
+code 1: 1 unexpected EOF, 2 timeout, 3 connection reset, 4 other I/O. Transport
+failure is no longer described as an iOS rejection. Only an actual installer
+service error is called a refusal. The helper bounds and persists these fields.
+
+The local diagnostic replay's resource and launch hook must not be in a normal
+Release. A new physical full setup must verify signing, installation and private
+handover after cleanup; unit tests alone cannot establish that acceptance.
+
 ## AppleDouble sidecars
 
 The physical `.2` run finished signing and stopped at phase 11. Offline inspection

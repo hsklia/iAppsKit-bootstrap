@@ -41,6 +41,12 @@ pub fn prepare(ipa: &Path, args: &Args, device_id: &str) -> Result<PathBuf> {
     if device_id.is_empty() || device_id.len() > 128 {
         return Err(Fail::known("The device identifier is unavailable."));
     }
+    // ditto may add AppleDouble files with bundle-like names. iOS's installer
+    // tries to inspect these as bundles. Remove only verified metadata from the
+    // extracted, authorized input BEFORE the signer seals any resources.
+    remove_packaging_metadata(&app.bundle.bundle_dir).map_err(|e| {
+        Fail::new("Cannot prepare the app's packaging metadata.", format!("kit.sign.bundle: {e}"))
+    })?;
     info.insert("ALTDeviceID".into(), device_id.into());
     app.bundle.write_info().map_err(|_| Fail::known("Cannot prepare the iApps Kit device identity."))?;
     Ok(app.bundle.bundle_dir)
@@ -123,6 +129,23 @@ fn apple_double_sidecar(path: &Path) -> bool {
         && header == [0, 5, 22, 7, 0, 2, 0, 0]
 }
 
+fn remove_packaging_metadata(root: &Path) -> std::io::Result<usize> {
+    let mut pending = vec![root.to_path_buf()];
+    let mut removed = 0;
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(dir)? {
+            let path = entry?.path();
+            let metadata = std::fs::symlink_metadata(&path)?;
+            if metadata.is_dir() { pending.push(path); }
+            else if metadata.is_file() && apple_double_sidecar(&path) {
+                std::fs::remove_file(path)?;
+                removed += 1;
+            }
+        }
+    }
+    Ok(removed)
+}
+
 /// Called only after installation_proxy success AND verified hand-off writes.
 pub fn complete(args: &Args, mut receipt: Receipt) -> Result<()> {
     receipt.installed_at = now(); receipt.pairing_transferred = true; receipt.account_transferred = true;
@@ -136,6 +159,44 @@ pub fn complete(args: &Args, mut receipt: Receipt) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn authorized_archive_is_clean_before_it_is_handed_to_the_signer() {
+        let folder = std::env::temp_dir().join(format!("kit-preparation-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let input = folder.join("fixture.zip");
+        let bytes = include_bytes!("../tests/fixtures/kit-packaging-metadata.zip");
+        std::fs::write(&input, bytes).unwrap();
+        let crate::Parsed::Run(mut args) = crate::parse_args(Vec::<String>::new()).unwrap() else { panic!() };
+        args.kit_sha = Some(hex::encode(Sha256::digest(bytes)));
+        let output = prepare(&input, &args, "PUBLIC-FIXTURE-DEVICE").unwrap();
+        assert!(!output.join("PlugIns/._Widget.appex").exists(), "packaging metadata must be removed BEFORE code signing");
+        assert!(!output.join("Resources/._asset.txt").exists());
+        assert!(output.join("PlugIns/Widget.appex/Info.plist").is_file());
+        assert_eq!(std::fs::read(output.join("Resources/._ordinary.txt")).unwrap(), b"ordinary application data");
+        let info: plist::Dictionary = plist::from_file(output.join("Info.plist")).unwrap();
+        assert_eq!(info.get("ALTDeviceID").and_then(|v|v.as_string()), Some("PUBLIC-FIXTURE-DEVICE"));
+        assert_eq!(std::fs::read(&input).unwrap(), bytes, "hash-pinned source ZIP must remain immutable");
+        std::fs::remove_dir_all(&folder).unwrap();
+        std::fs::remove_dir_all(output.parent().unwrap().parent().unwrap()).unwrap();
+    }
+    #[test]
+    fn packaging_cleanup_preserves_directories_ordinary_files_and_links() {
+        let root = profile_tree();
+        let outside = root.with_extension("external");
+        let header = [0, 5, 22, 7, 0, 2, 0, 0];
+        std::fs::write(&outside, header).unwrap();
+        std::fs::write(root.join("PlugIns/._Widget.appex"), header).unwrap();
+        std::fs::write(root.join("PlugIns/._ordinary"), b"application content").unwrap();
+        std::fs::create_dir(root.join("PlugIns/._Real.appex")).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("PlugIns/._link")).unwrap();
+        assert_eq!(remove_packaging_metadata(&root).unwrap(), 1);
+        assert_eq!(remove_packaging_metadata(&root).unwrap(), 0);
+        assert!(root.join("PlugIns/._Real.appex").is_dir());
+        assert!(std::fs::symlink_metadata(root.join("PlugIns/._link")).unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read(&outside).unwrap(), header);
+        assert_eq!(std::fs::read(root.join("PlugIns/._ordinary")).unwrap(), b"application content");
+        std::fs::remove_dir_all(root).unwrap(); std::fs::remove_file(outside).unwrap();
+    }
     fn profile_tree() -> PathBuf {
         let root = std::env::temp_dir().join(format!("kit-profile-tree-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(root.join("PlugIns/Widget.appex")).unwrap();
