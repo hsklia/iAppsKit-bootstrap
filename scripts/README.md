@@ -17,13 +17,38 @@ cargo test --locked --jobs 4 --target aarch64-unknown-linux-musl
 cargo build --release --locked --jobs 4 --target aarch64-unknown-linux-musl
 ```
 
-Run in the interpreter with native Minis capability adapters:
+## Signed test channel
+
+The host verifies the Ed25519 signature of `channels/meloharbor-kit-v2.json`. It
+passes the signed package's `kitRelease` JSON as one literal argument. The fork
+checks the pinned GitHub release URL, byte count and SHA-256. Only an intact Kit
+cache entry for this release can be reused. Failed transfers leave the prior
+file untouched and fail the operation.
+
+Run the public metadata through the native adapter as a single argument:
 
 ```sh
-siboot --web --plain --ipa /opt/kit/exchange/selected.ipa --iapps-kit \
-  --kit-request LOWERCASE_UUID --kit-sha256 LOWERCASE_SHA256 \
-  --kit-receipt /opt/kit/exchange/kit-result.json
+siboot --web --plain --iapps-kit --kit-request LOWERCASE_UUID \
+  --kit-release "$VERIFIED_KIT_RELEASE_JSON" --kit-receipt /opt/kit/exchange/kit-result.json
 ```
+
+To change only the Kit release, update `channels/kit-release.json` with the
+immutable tag, length and lowercase SHA-256 of the approved `IAppsKit.ipa`.
+Use the existing released `siboot-aarch64` for the current Cargo version.
+Run from the repository root with both public assets available locally:
+
+```sh
+python3 scripts/kit-channel.py --engine siboot-aarch64 --ipa IAppsKit.ipa --out package.json
+```
+
+Check the engine digest against its release, then sign the generated package
+using the companion release signer. Verify the envelope with the host's pinned
+public key before publishing it to `channels/meloharbor-kit-v2.json` alongside
+the descriptor. Editing the descriptor alone has no effect on devices.
+For rollback sign a new package referencing the prior verified Kit asset. This
+does not roll back installed apps. Leave `channels/meloharbor-test.json` for
+protocol-1 hosts. Changes to the host adapter or hand-off schema require their
+own compatibility review.
 
 The digest, bundle ID `ir.iapps.kit` and protocol marker are checked before Apple
 login. Device ID is stamped before signing. The chosen team must match the signed

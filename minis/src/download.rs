@@ -94,7 +94,31 @@ struct Kept {
 
 /// `--ipa` as a path, or the URL it names, or SideInstaller's latest release.
 pub async fn get(args: &Args, mode: Mode) -> Result<Ipa> {
+    if args.iapps_kit {
+        let release = args.kit_release.as_ref()
+            .ok_or_else(|| Fail::known("Missing authorized iApps Kit release."))?;
+        return kit_ipa(&args.home, release).await;
+    }
     get_from(args.ipa.as_deref(), &args.home, mode, RELEASE_IPA).await
+}
+
+/// A single cache slot. Never substitute a previous or public-default release.
+async fn kit_ipa(home: &Path, release: &crate::kit::Release) -> Result<Ipa> {
+    let path = downloads(home)?.join("iAppsKit.ipa");
+    if !release.matches(&path) || !is_zip(&path).unwrap_or(false) {
+        ui::progress("kit-download", 0, release.bytes);
+        let result = download_checked(&release.url, &path, Some(release)).await;
+        ui::progress_end();
+        result.map_err(|_| Fail::known("Cannot download or verify the approved iApps Kit release."))?;
+    }
+    Ok(Ipa { path, release: None, github: false })
+}
+
+fn allowed_asset(url: &reqwest::Url) -> bool {
+    url.scheme() == "https" && url.username().is_empty() && url.password().is_none()
+        && url.port().is_none() && url.fragment().is_none()
+        && matches!(url.host_str(), Some("github.com" | "release-assets.githubusercontent.com"
+            | "objects.githubusercontent.com" | "github-releases.githubusercontent.com"))
 }
 
 /// `get`, with GitHub's address for the latest release given.
@@ -377,8 +401,28 @@ struct Got {
 /// IPA and an earlier one stays until a new one has arrived. The error is the
 /// raw cause, for the caller's advice.
 async fn download(url: &str, dest: &Path) -> std::result::Result<Got, String> {
-    ui::detail(url);
-    let mut response = download_client()?
+    download_checked(url, dest, None).await
+}
+
+async fn download_checked(url: &str, dest: &Path, kit: Option<&crate::kit::Release>)
+    -> std::result::Result<Got, String> {
+    let client = if kit.is_some() {
+        reqwest::Client::builder()
+            .no_proxy()
+            .user_agent(format!("siboot/{VERSION}"))
+            .connect_timeout(CONNECT).read_timeout(STALL)
+            .timeout(Duration::from_secs(300))
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                if attempt.previous().len() < 5 && allowed_asset(attempt.url()) {
+                    attempt.follow()
+                } else { attempt.stop() }
+            }))
+            .build().map_err(|_| "iApps Kit transport unavailable".to_string())?
+    } else {
+        ui::detail(url);
+        download_client()?
+    };
+    let mut response = client
         .get(url)
         .send()
         .await
@@ -391,6 +435,12 @@ async fn download(url: &str, dest: &Path) -> std::result::Result<Got, String> {
         ));
     }
     let total = response.content_length().filter(|t| *t > 0);
+    if let Some(r) = kit {
+        if status != reqwest::StatusCode::OK || total.is_some_and(|n| n != r.bytes) {
+            return Err("Unexpected iApps Kit response".into());
+        }
+    }
+    let total = kit.map(|r| r.bytes).or(total);
     let partial = dest.with_extension("ipa.part");
     let mut file = std::fs::File::create(&partial)
         .map_err(|e| format!("couldn't write {}: {e}", partial.display()))?;
@@ -399,13 +449,16 @@ async fn download(url: &str, dest: &Path) -> std::result::Result<Got, String> {
     let arrived = loop {
         match response.chunk().await {
             Ok(Some(chunk)) => {
+                if kit.is_some_and(|r| received + chunk.len() as u64 > r.bytes) {
+                    break Err("iApps Kit response too large".to_string());
+                }
                 if let Err(e) = file.write_all(&chunk) {
                     break Err(format!("couldn't write {}: {e}", partial.display()));
                 }
                 hasher.update(&chunk);
                 received += chunk.len() as u64;
                 if let Some(total) = total {
-                    ui::progress("downloaded", received, total);
+                    ui::progress(if kit.is_some() { "kit-download" } else { "downloaded" }, received, total);
                 }
             }
             Ok(None) => break Ok(()),
@@ -417,14 +470,20 @@ async fn download(url: &str, dest: &Path) -> std::result::Result<Got, String> {
             }
         }
     };
-    ui::progress_end();
+    if kit.is_none() { ui::progress_end(); }
     drop(file);
+    let sha256 = hex::encode(hasher.finalize());
     let whole = arrived
         .and_then(|()| match total {
             Some(total) if total != received => Err(format!(
                 "the download stopped at {received} of {total} bytes"
             )),
             _ => Ok(()),
+        })
+        .and_then(|()| {
+            if kit.is_some_and(|r| r.sha256 != sha256) {
+                Err("iApps Kit digest mismatch".to_string())
+            } else { Ok(()) }
         })
         .and_then(|()| match is_zip(&partial) {
             Ok(true) => Ok(()),
@@ -443,7 +502,7 @@ async fn download(url: &str, dest: &Path) -> std::result::Result<Got, String> {
     }
     whole.map(|()| Got {
         size: received,
-        sha256: hex::encode(hasher.finalize()),
+        sha256,
     })
 }
 
@@ -578,6 +637,58 @@ mod tests {
             }
         });
         (format!("http://127.0.0.1:{port}"), gets)
+    }
+
+    #[tokio::test]
+    async fn kit_switches_release_and_rejects_damaged_or_incomplete_downloads() {
+        use crate::kit::Release;
+        let dir = home("kit-v2");
+        let mut r = Release::parse(include_str!("../../channels/kit-release.json")).unwrap();
+        for tag in ["one", "two"] {
+            let bytes = ipa_bytes(tag);
+            let (base, gets) = github(move |_, _| file(ipa_bytes(tag))).await;
+            // Local fake only. The production parser accepts the pinned GitHub path.
+            r.url = base;
+            r.sha256 = hex::encode(Sha256::digest(&bytes));
+            r.bytes = bytes.len() as u64;
+            let path = kit_ipa(&dir, &r).await.unwrap().path;
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+            kit_ipa(&dir, &r).await.unwrap();
+            assert_eq!(gets.load(Ordering::SeqCst), 1);
+            std::fs::write(&path, ipa_bytes("bad")).unwrap();
+            kit_ipa(&dir, &r).await.unwrap();
+            assert_eq!(gets.load(Ordering::SeqCst), 2);
+        }
+        let prior = downloads(&dir).unwrap().join("iAppsKit.ipa");
+        let good = ipa_bytes("new");
+        r.sha256 = hex::encode(Sha256::digest(&good));
+        r.bytes = good.len() as u64;
+        for bad in [ipa_bytes("bad"), ipa_bytes("shorter"), b"PK".to_vec()] {
+            r.url = github(move |_, _| file(bad.clone())).await.0;
+            assert!(kit_ipa(&dir, &r).await.is_err());
+            assert_eq!(std::fs::read(&prior).unwrap(), ipa_bytes("two"));
+            assert!(!prior.with_extension("ipa.part").exists());
+        }
+        r.url = github(|_, _| redirect("http://example.com/unsafe")).await.0;
+        assert!(kit_ipa(&dir, &r).await.is_err());
+        r.url = github(|_, _| Answer {
+            head: "HTTP/1.1 200 OK\r\nConnection: close\r\n".to_string(),
+            body: ipa_bytes("too long"), short: 0,
+        }).await.0;
+        assert!(kit_ipa(&dir, &r).await.is_err());
+        assert_eq!(std::fs::read(&prior).unwrap(), ipa_bytes("two"));
+        assert!(!prior.with_extension("ipa.part").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires access to the published GitHub asset"]
+    async fn approved_kit_download_smoke() {
+        let dir = home("kit-remote");
+        let r = crate::kit::Release::parse(include_str!("../../channels/kit-release.json")).unwrap();
+        let got = kit_ipa(&dir, &r).await.unwrap();
+        assert!(r.matches(&got.path));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// GitHub with `tag` as the latest release, served whole.

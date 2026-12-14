@@ -113,7 +113,7 @@ pub struct Args {
     pub ipa: Option<String>,
     pub iapps_kit: bool,
     pub kit_request: Option<String>,
-    pub kit_sha: Option<String>,
+    pub kit_release: Option<kit::Release>,
     pub kit_receipt: Option<PathBuf>,
     pub anisette: Option<String>,
 }
@@ -151,7 +151,7 @@ fn parse_args(argv: impl IntoIterator<Item = String>) -> std::result::Result<Par
         ipa: None,
         iapps_kit: false,
         kit_request: None,
-        kit_sha: None,
+        kit_release: None,
         kit_receipt: None,
         anisette: None,
     };
@@ -184,7 +184,10 @@ fn parse_args(argv: impl IntoIterator<Item = String>) -> std::result::Result<Par
             "--ipa" => args.ipa = Some(value("--ipa")?),
             "--iapps-kit" => args.iapps_kit = true,
             "--kit-request" => args.kit_request = Some(value("--kit-request")?),
-            "--kit-sha256" => args.kit_sha = Some(value("--kit-sha256")?),
+            "--kit-release" if args.kit_release.is_none() => {
+                args.kit_release = Some(kit::Release::parse(&value("--kit-release")?)?);
+            }
+            "--kit-release" => return Err("duplicate Kit release".into()),
             "--kit-receipt" => args.kit_receipt = Some(PathBuf::from(value("--kit-receipt")?)),
             "--anisette" => args.anisette = Some(value("--anisette")?),
             "--turn-on" => args.turn_on = true,
@@ -203,11 +206,12 @@ fn parse_args(argv: impl IntoIterator<Item = String>) -> std::result::Result<Par
         return Err("--turn-on goes with `siboot developer-mode`".into());
     }
     if args.iapps_kit {
-        if args.command != Command::All || args.ipa.is_none() || args.kit_receipt.is_none()
-            || !kit::valid_request(args.kit_request.as_deref().unwrap_or_default(), args.kit_sha.as_deref().unwrap_or_default()) {
-            return Err("--iapps-kit requires --ipa, --kit-request, --kit-sha256 and --kit-receipt".into());
+        if args.command != Command::All || args.ipa.is_some() || args.kit_receipt.is_none()
+            || args.kit_release.is_none()
+            || !kit::valid_request(args.kit_request.as_deref().unwrap_or_default()) {
+            return Err("--iapps-kit requires --kit-request, --kit-release and --kit-receipt; --ipa is forbidden".into());
         }
-    } else if args.kit_request.is_some() || args.kit_sha.is_some() || args.kit_receipt.is_some() {
+    } else if args.kit_request.is_some() || args.kit_release.is_some() || args.kit_receipt.is_some() {
         return Err("kit options require --iapps-kit".into());
     }
     Ok(Parsed::Run(args))

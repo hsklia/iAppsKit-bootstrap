@@ -16,23 +16,60 @@ pub const PAIRING_PATH: &str = "/Documents/PairingFile_RemoteRP.plist";
 
 fn now() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() }
 
-pub fn valid_request(id: &str, hash: &str) -> bool {
+/// Protocol 2: the host passes the public descriptor from the verified siboot
+/// channel. Never accept a user-supplied IPA, unpinned "latest" or arbitrary URL.
+#[derive(Clone, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Release {
+    schema: u32,
+    published: bool,
+    #[serde(rename = "bundleID")]
+    bundle_id: String,
+    pub url: String,
+    pub bytes: u64,
+    pub sha256: String,
+}
+
+impl Release {
+    pub fn parse(raw: &str) -> std::result::Result<Self, String> {
+        const BAD: &str = "Invalid iApps Kit release descriptor";
+        if raw.len() > 4096 { return Err(BAD.into()); }
+        let release: Self = serde_json::from_str(raw).map_err(|_| BAD)?;
+        let tag = release.url.strip_prefix("https://github.com/hsklia/iAppsKit/releases/download/")
+            .and_then(|path| path.strip_suffix("/IAppsKit.ipa")).ok_or(BAD)?;
+        if release.schema != 1 || !release.published || release.bundle_id != BUNDLE_ID
+            || !(1..=100_000_000).contains(&release.bytes)
+            || release.sha256.len() != 64
+            || !release.sha256.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            || matches!(tag, "" | "." | ".." | "latest") || tag.len() > 128
+            || !tag.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        { return Err(BAD.into()); }
+        Ok(release)
+    }
+
+    pub fn matches(&self, path: &Path) -> bool {
+        let Ok(mut input) = std::fs::File::open(path) else { return false };
+        if !input.metadata().is_ok_and(|m| m.is_file() && m.len() == self.bytes) { return false; }
+        let mut hash = Sha256::new();
+        let mut chunk = [0; 65536];
+        loop {
+            match input.read(&mut chunk) {
+                Ok(0) => return hex::encode(hash.finalize()) == self.sha256,
+                Ok(n) => hash.update(&chunk[..n]),
+                Err(_) => return false,
+            }
+        }
+    }
+}
+
+pub fn valid_request(id: &str) -> bool {
     uuid::Uuid::parse_str(id).is_ok_and(|v| v.to_string() == id)
-        && hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// Validate before asking Apple for credentials. Stamp the hardware identifier
 /// before code signing so Kit does not keep SideStore's Xcode placeholder.
 pub fn prepare(ipa: &Path, args: &Args, device_id: &str) -> Result<PathBuf> {
-    let mut input = std::fs::File::open(ipa).map_err(|_| Fail::known("Cannot read the iApps Kit package."))?;
-    let mut hash = Sha256::new();
-    let mut chunk = [0; 65536];
-    loop {
-        let count = input.read(&mut chunk).map_err(|_| Fail::known("Cannot verify the iApps Kit package."))?;
-        if count == 0 { break; }
-        hash.update(&chunk[..count]);
-    }
-    if args.kit_sha.as_deref() != Some(hex::encode(hash.finalize()).as_str()) {
+    if !args.kit_release.as_ref().is_some_and(|release| release.matches(ipa)) {
         return Err(Fail::known("The iApps Kit package does not match the authorized release."));
     }
     let mut app = Application::new(ipa.to_path_buf()).map_err(|_| Fail::known("The iApps Kit package is invalid."))?;
@@ -93,7 +130,7 @@ pub async fn inspect(signed: &Signed, args: &Args, session: &mut account::Sessio
     }
     if expiry <= now() { return Err(Fail::known("Apple returned an expired profile.")); }
     Ok(Receipt { schema: 1, request_id: args.kit_request.clone().unwrap_or_default(),
-        source_sha256: args.kit_sha.clone().unwrap_or_default(), bundle_id: signed.bundle_id.clone(),
+        source_sha256: args.kit_release.as_ref().ok_or_else(|| Fail::known("Kit release missing."))?.sha256.clone(), bundle_id: signed.bundle_id.clone(),
         team_id: team.team_id, expires_at: expiry, installed_at: 0,
         pairing_transferred: false, account_transferred: false })
 }
@@ -177,7 +214,10 @@ mod tests {
         let bytes = include_bytes!("../tests/fixtures/kit-packaging-metadata.zip");
         std::fs::write(&input, bytes).unwrap();
         let crate::Parsed::Run(mut args) = crate::parse_args(Vec::<String>::new()).unwrap() else { panic!() };
-        args.kit_sha = Some(hex::encode(Sha256::digest(bytes)));
+        let mut release = Release::parse(include_str!("../../channels/kit-release.json")).unwrap();
+        release.sha256 = hex::encode(Sha256::digest(bytes));
+        release.bytes = bytes.len() as u64;
+        args.kit_release = Some(release);
         let output = prepare(&input, &args, "PUBLIC-FIXTURE-DEVICE").unwrap();
         assert!(!output.join("PlugIns/._Widget.appex").exists(), "packaging metadata must be removed BEFORE code signing");
         assert!(!output.join("Resources/._asset.txt").exists());
@@ -256,10 +296,30 @@ mod tests {
     }
     #[test] fn request_binding_rejects_ambiguous_ids_and_hashes() {
         let id = "a0c24723-6005-421e-98d2-aa4d21acb6b0";
-        assert!(valid_request(id, &"a".repeat(64)));
-        assert!(!valid_request(&id.to_uppercase(), &"a".repeat(64)));
-        assert!(!valid_request(id, &"A".repeat(64)));
-        assert!(!valid_request(id, "short"));
+        assert!(valid_request(id));
+        assert!(!valid_request(&id.to_uppercase()));
+        let data: serde_json::Value = serde_json::from_str(include_str!("../../channels/kit-release.json")).unwrap();
+        for (key, invalid) in [
+            ("sha256", serde_json::json!("A".repeat(64))),
+            ("sha256", serde_json::json!("bad")),
+            ("bytes", serde_json::json!(100_000_001)),
+            ("bytes", serde_json::json!(0)),
+            ("schema", serde_json::json!(2)),
+            ("bundleID", serde_json::json!("another.app")),
+            ("published", serde_json::json!(false)),
+            ("url", serde_json::json!("https://github.com/hsklia/iAppsKit/releases/download/../IAppsKit.ipa")),
+            ("url", serde_json::json!("https://example.com/IAppsKit.ipa")),
+        ] {
+            let mut edited = data.clone();
+            edited[key] = invalid;
+            assert!(Release::parse(&edited.to_string()).is_err());
+        }
+        let raw = data.to_string();
+        let args = vec!["--iapps-kit", "--kit-request", id, "--kit-receipt", "result.json", "--kit-release", &raw];
+        assert!(crate::parse_args(args.iter().map(|s| s.to_string())).is_ok());
+        for extra in [["--ipa","other.ipa"],["--kit-release",&raw],["--kit-sha256","other"]] {
+            assert!(crate::parse_args(args.iter().copied().chain(extra).map(String::from)).is_err());
+        }
     }
     #[test] fn public_receipt_has_no_account_or_pairing_material() {
         let value = Receipt { schema: 1, request_id: "id".into(), source_sha256: "hash".into(),
