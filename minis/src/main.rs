@@ -25,6 +25,24 @@
 //! connections: siboot then offers Mobile Data Mode (beta), which connects in
 //! Airplane Mode and signs with mobile data (mobile.rs).
 
+#[cfg(test)]
+#[test]
+fn signed_host_policy_is_exact_and_replaces_defaults() {
+    use isideload::harbor_transport::ProxyDomains;
+    let policy = ProxyDomains::parse("new.service.example,ani.provider.example").unwrap();
+    assert!(policy.allows("NEW.SERVICE.EXAMPLE", 443));
+    assert!(policy.allows("gsa.apple.com", 443));
+    assert!(!policy.allows("new.ani.sidestore.io", 443));
+    assert!(!policy.allows("evil.new.service.example", 443));
+    assert!(!policy.allows("new.service.example", 80));
+    assert!(!policy.allows("apple.com.evil.test", 443));
+    assert!(!ProxyDomains::parse("").unwrap().allows("new.ani.sidestore.io", 443));
+    for bad in ["proxy.test", "127.0.0.1", "ani.a.test:443", "*.a.test", "ani.a.local",
+                "ani.a.test,ani.a.test", "bad.a.test\n", "new.apple.com", "https://ani.a.test"] {
+        assert!(ProxyDomains::parse(bad).is_none());
+    }
+}
+
 mod account;
 mod bridge;
 mod devmode;

@@ -19,7 +19,7 @@ cargo build --release --locked --jobs 4 --target aarch64-unknown-linux-musl
 
 ## Signed test channel
 
-The host verifies the Ed25519 signature of `channels/meloharbor-kit-v2.json`. It
+The host verifies the Ed25519 signature of `channels/meloharbor-kit-network.json`. It
 passes the signed package's `kitRelease` JSON as one literal argument. The fork
 checks the pinned GitHub release URL, byte count and SHA-256. Only an intact Kit
 cache entry for this release can be reused. Failed transfers leave the prior
@@ -43,12 +43,21 @@ python3 scripts/kit-channel.py --engine siboot-aarch64 --ipa IAppsKit.ipa --out 
 
 Check the engine digest against its release, then sign the generated package
 using the companion release signer. Verify the envelope with the host's pinned
-public key before publishing it to `channels/meloharbor-kit-v2.json` alongside
+public key before publishing it to `channels/meloharbor-kit-network.json` alongside
 the descriptor. Editing the descriptor alone has no effect on devices.
 For rollback sign a new package referencing the prior verified Kit asset. This
 does not roll back installed apps. Leave `channels/meloharbor-test.json` for
 protocol-1 hosts. Changes to the host adapter or hand-off schema require their
 own compatibility review.
+
+The network channel declares `appleTransportProtocol: 2`. The companion verifies
+public routing data from `hsklia/meloharbor-network-policy` independently from this
+engine. For an active Apple proxy the host passes the exact Anisette names as
+`HARBOR_ANISETTE_HOSTS` in the guest environment. The transport checks the same
+TCP 443 boundary for HTTPS and secure WebSockets. Empty means Apple only. Older
+callers without the variable use the previous eight hosts. This list does not
+select a sign-in service or override the Kit descriptor. Preserve the existing
+`channels/meloharbor-kit-v2.json` for older hosts.
 
 The digest, bundle ID `ir.iapps.kit` and protocol marker are checked before Apple
 login. Device ID is stamped before signing. The chosen team must match the signed

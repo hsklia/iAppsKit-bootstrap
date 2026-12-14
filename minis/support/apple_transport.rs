@@ -8,13 +8,53 @@ pub const ANISETTE_HOSTS: &[&str] = &["new.ani.sidestore.io", "win.ani.sidestore
     "mac-ani.jkcoxson.com", "ani.jkcoxson.com", "ani.iloader.app",
     "ani3.stikstore.app", "ani2.stikstore.app", "anisette.lillq.me"];
 
+/// Exact hostnames from the policy verified by the host for this tunnel.
+/// This only selects routes. It cannot configure an account or a server URL.
+#[derive(Clone)]
+pub struct ProxyDomains(Vec<String>);
+
+impl ProxyDomains {
+    pub fn parse(value: &str) -> Option<Self> {
+        if value.len() > 3072 { return None; }
+        let mut hosts = Vec::new();
+        if !value.is_empty() {
+            for host in value.split(',') {
+                let labels: Vec<_> = host.split('.').collect();
+                let suffix = *labels.last()?;
+                if hosts.len() >= 32 || host.len() > 253 || labels.len() < 3
+                    || suffix.len() < 2 || !suffix.bytes().all(|b| b.is_ascii_lowercase())
+                    || matches!(suffix, "local" | "localhost" | "internal" | "home" | "arpa" | "onion")
+                    || host.ends_with(".apple.com") || hosts.iter().any(|h| h == host)
+                    || labels.iter().any(|part| part.is_empty() || part.len() > 63
+                        || part.starts_with('-') || part.ends_with('-')
+                        || !part.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'))
+                { return None; }
+                hosts.push(host.to_owned());
+            }
+        }
+        Some(Self(hosts))
+    }
+
+    pub fn allows(&self, host: &str, port: u16) -> bool {
+        let host = host.to_ascii_lowercase();
+        port == 443 && (host == "apple.com" || host.ends_with(".apple.com") || self.0.contains(&host))
+    }
+}
+
+fn process_domains() -> Result<ProxyDomains, Report> {
+    match std::env::var("HARBOR_ANISETTE_HOSTS") {
+        Ok(value) => ProxyDomains::parse(&value).ok_or_else(|| report!("Invalid routing policy")),
+        Err(std::env::VarError::NotPresent) => Ok(ProxyDomains(ANISETTE_HOSTS.iter().map(|s| s.to_string()).collect())),
+        Err(_) => bail!("Invalid routing policy"),
+    }
+}
+
 pub fn allows(host: &str, port: u16) -> bool {
-    let host = host.to_ascii_lowercase();
-    port == 443 && (host == "apple.com" || host.ends_with(".apple.com") || ANISETTE_HOSTS.contains(&host.as_str()))
+    process_domains().is_ok_and(|p| p.allows(host, port))
 }
 
 #[derive(Clone)]
-struct LocalProxy { endpoint: Url, user: String, password: String, port: u16 }
+struct LocalProxy { domains: ProxyDomains, endpoint: Url, user: String, password: String, port: u16 }
 fn local_proxy() -> Result<Option<LocalProxy>, Report> {
     match std::env::var("HARBOR_APPLE_PROXY") {
         Err(std::env::VarError::NotPresent) => Ok(None),
@@ -32,7 +72,7 @@ fn parse_proxy(value: &str) -> Result<LocalProxy, Report> {
         || !valid_secret(&user) || !valid_secret(&password) { bail!("Apple transport configuration unavailable"); }
     let port = url.port().unwrap();
     let _ = url.set_username(""); let _ = url.set_password(None);
-    Ok(LocalProxy { endpoint: url, user, password, port })
+    Ok(LocalProxy { domains: process_domains()?, endpoint: url, user, password, port })
 }
 
 /// Fixed status only: prove the guest can reach the extension's listener,
@@ -60,7 +100,7 @@ fn builder_with_proxy(proxy: Option<LocalProxy>) -> ClientBuilder {
         Some(proxy) => {
             let endpoint = proxy.endpoint.clone();
             let rule = Proxy::custom(move |url| {
-                (url.scheme() == "https" && url.host_str().is_some_and(|h| allows(h, url.port_or_known_default().unwrap_or(0))))
+                (url.scheme() == "https" && url.host_str().is_some_and(|h| proxy.domains.allows(h, url.port_or_known_default().unwrap_or(0))))
                     .then(|| endpoint.clone())
             }).basic_auth(&proxy.user, &proxy.password);
             builder.proxy(rule)
@@ -69,7 +109,7 @@ fn builder_with_proxy(proxy: Option<LocalProxy>) -> ClientBuilder {
 }
 
 async fn connect_proxy(proxy: &LocalProxy, host: &str, port: u16) -> Result<TcpStream, Report> {
-    if !allows(host, port) { bail!("Destination is outside Apple transport policy"); }
+    if !proxy.domains.allows(host, port) { bail!("Destination is outside Apple transport policy"); }
     let mut stream = TcpStream::connect(("127.0.0.1", proxy.port)).await
         .map_err(|_| report!("Apple transport listener unavailable"))?;
     let auth = STANDARD.encode(format!("{}:{}", proxy.user, proxy.password));
@@ -96,7 +136,7 @@ pub async fn websocket(url: &str) -> Result<tokio_tungstenite::WebSocketStream<t
     if let Some(proxy) = local_proxy()? {
         let host = parsed.host_str().ok_or_else(|| report!("Invalid anisette transport host"))?;
         let port = parsed.port_or_known_default().unwrap_or(0);
-        if parsed.scheme() != "wss" || !allows(host, port) { bail!("Destination is outside Apple transport policy"); }
+        if parsed.scheme() != "wss" || !proxy.domains.allows(host, port) { bail!("Destination is outside Apple transport policy"); }
         let stream = connect_proxy(&proxy, host, port).await?;
         // The original tungstenite Rustls connector still authenticates the real server.
         let (ws, _) = tokio_tungstenite::client_async_tls_with_config(url, stream, None, None).await

@@ -54,7 +54,7 @@ def main():
     version = re.search(r'^version = "([0-9A-Za-z._-]+)"$', cargo, re.MULTILINE).group(1)
     package = {
         "schema": 1, "version": f"siboot-{version}", "minimumHost": 2,
-        "bootstrapProtocol": 2, "appleTransportProtocol": 1, "failureDiagnosticProtocol": 1,
+        "bootstrapProtocol": 2, "appleTransportProtocol": 2, "failureDiagnosticProtocol": 1,
         "engine": {"url": f"{ASSETS}/v{version}/siboot-aarch64", **measured(args.engine)},
         "rootfs": ROOTFS, "kitRelease": kit_release(args.ipa),
     }
