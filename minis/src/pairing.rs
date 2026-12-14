@@ -41,6 +41,12 @@ use crate::{mobile, tunnel, ui, Args};
 
 /// "Pair with siboot" in Settings.
 pub const HOST_NAME: &str = "siboot";
+
+/// Settings uses the TXT display name. Keep the stable service identifier,
+/// saved key pair and tunnel name independent from this user-facing label.
+fn display_name(iapps_kit: bool) -> &'static str {
+    if iapps_kit { "iApps" } else { HOST_NAME }
+}
 /// What the iPhone reads off the host. iOS treats a pairable host as a
 /// computer, so the model stays a Mac's, as rust-core and StikPair send.
 const HOST_MODEL: &str = "Mac17,7";
@@ -213,7 +219,7 @@ async fn pair_here(args: &Args, path: &Path, bridge: &Bridge, notify: bool) -> R
     let setup = HostSetup {
         bridge: bridge.clone(),
         advertise: true,
-        name: HOST_NAME.to_string(),
+        name: display_name(args.iapps_kit).to_string(),
         keepalive_dir: Some(args.home.clone()),
         notify,
         limits: LIMITS,
@@ -336,7 +342,7 @@ pub async fn run_host(
     }
     let advert = loop {
         ui::status("start pairing when you're ready");
-        if !ui::get_ready(READY_TITLE, &steps, &notes, "Start pairing") {
+        if !ui::get_ready(&format!("Pair this iPhone with {}", setup.name), &steps, &notes, "Start pairing") {
             return Err(Fail::by_user("Stopped before pairing."));
         }
         if !setup.advertise {
@@ -372,7 +378,7 @@ pub async fn run_host(
             Err(e) => {
                 ui::warn(
                     "Couldn't start the silence that keeps Minis running behind Settings, so iOS \
-                     may pause it there before Pair with siboot shows.",
+                     may pause it before the pairing option appears.",
                 );
                 ui::detail(&e);
                 None
@@ -524,7 +530,6 @@ pub async fn run_host(
     })
 }
 
-const READY_TITLE: &str = "Pair this iPhone with siboot";
 /// In Mobile Data Mode the iPhone only answers siboot in Airplane Mode, and
 /// pairing ends with siboot checking the new pairing with it.
 const AIRPLANE_NOTE: &str = "Mobile Data Mode: leave Airplane Mode on while you pair. siboot says \
@@ -638,7 +643,7 @@ async fn withdraw_leftovers(bridge: &Bridge) {
 fn fixable(e: &BridgeError) -> Option<&'static str> {
     match e.code() {
         Some("authorization_denied") => Some(
-            "Open Minis needs Local Network access to show Pair with siboot. Allow it when iOS \
+            "Open Minis needs Local Network access to show the pairing option. Allow it when iOS \
              asks, or turn it on in Settings › Privacy & Security › Local Network, then start \
              again.",
         ),
@@ -655,10 +660,10 @@ fn advertise_failed(e: BridgeError) -> Fail {
         Some("not_declared") => {
             format!("This Open Minis can't advertise a pairing host. {UPDATE_MINIS}")
         }
-        Some("renamed") => "Minis put Pair with siboot up under another name, which Settings \
+        Some("renamed") => "Minis advertised the pairing service under another name, which Settings \
                             won't pair with. Run siboot again."
             .to_string(),
-        _ => "Open Minis couldn't put Pair with siboot up in Settings. Run siboot again.".to_string(),
+        _ => "Open Minis couldn't show the pairing option in Settings. Run siboot again.".to_string(),
     };
     Fail::new(advice, e.to_string())
 }
@@ -831,12 +836,20 @@ mod tests {
     /// A whole pairing, the fake iPhone dialling the listener straight away,
     /// as Settings dials the advertised port.
     async fn pair_once(home: &Path, bridge: Option<Bridge>) -> (Paired, fake_iphone::Outcome) {
+        pair_once_as(home, bridge, false).await
+    }
+
+    async fn pair_once_as(home: &Path, bridge: Option<Bridge>, kit: bool) -> (Paired, fake_iphone::Outcome) {
         let out = home.join("rp_pairing_file.plist");
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (pin_tx, mut pin_rx) = mpsc::unbounded_channel();
         let advertise = bridge.is_some();
-        let setup = test_setup(bridge.unwrap_or_default(), advertise, Some(pin_tx));
+        let mut setup = test_setup(bridge.unwrap_or_default(), advertise, Some(pin_tx));
+        setup.name = display_name(kit).into();
+        if kit {
+            assert!(ready_steps(&setup).iter().any(|s| s.starts_with("Tap Pair with iApps.")));
+        }
         let identity = Identity::load(&out, home).await;
         let host = run_host(listener, setup, identity, &out, home);
         let phone = fake_iphone::pair(addr, async move { pin_rx.recv().await.unwrap() });
@@ -881,6 +894,22 @@ mod tests {
         assert_eq!(first.host_identifier, second.host_identifier);
         assert_eq!(first.host_public_key, second.host_public_key);
         assert_eq!(std::fs::read_to_string(home.join("host_alt_irk")).unwrap(), alt_irk);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn kit_pairing_advertises_iapps_without_rotating_the_existing_identity() {
+        let home = temp_home("kit-label");
+        let stub = fake_iphone::minis_stub(&home);
+        let (_, old) = pair_once(&home, Some(Bridge::in_dir(&stub))).await;
+        let (_, new) = pair_once_as(&home, Some(Bridge::in_dir(&stub)), true).await;
+        let calls = std::fs::read_to_string(home.join("minis-calls.log")).unwrap();
+        let names: Vec<_> = calls.lines()
+            .filter(|line| line.starts_with("minis-bonjour advertise "))
+            .filter_map(|line| line.split_whitespace().find(|s| s.starts_with("name=")))
+            .collect();
+        assert_eq!(names, ["name=siboot", "name=iApps"]);
+        assert_eq!(old.host_identifier, new.host_identifier);
+        assert_eq!(old.host_public_key, new.host_public_key);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

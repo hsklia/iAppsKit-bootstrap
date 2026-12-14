@@ -1,7 +1,9 @@
 # iApps Kit bootstrap fork
 
 The upstream siboot flow remains available. The helper uses `--iapps-kit` to
-install Kit directly; it does not install SideInstaller.
+install Kit directly; it does not install SideInstaller. In this mode the Bonjour
+TXT display name is `iApps`, so Settings shows **Pair with iApps**. Other modes
+keep their original name. The host identity and saved pairing file are reused.
 
 Pinned base: `FrizzleM/siboot@8e13dd2e13ad888de45bb866d65c200538d106d1`
 SideInstaller library: `58c5ea59b1fb7bd33c573e51a523dd0aca142bad`
